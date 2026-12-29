@@ -12,7 +12,6 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.KeyEvent
 import android.view.View
-import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
@@ -26,12 +25,11 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var ivHomeWallpaper: ImageView
     private lateinit var rvMenu: RecyclerView
-    private lateinit var ivMusicApp: ImageView
-    private lateinit var tvTrack: TextView
-    private lateinit var btnPlay: ImageButton
     private lateinit var tvBattery: TextView
 
     private var pendingWallpaperIsLockScreen = false
+    private val screenReceiver = ScreenReceiver()
+    private var isScreenReceiverRegistered = false
 
     private val pickWallpaperLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -90,14 +88,11 @@ class MainActivity : AppCompatActivity() {
 
         ivHomeWallpaper = findViewById(R.id.ivHomeWallpaper)
         rvMenu = findViewById(R.id.rvMenu)
-        ivMusicApp = findViewById(R.id.ivMusicApp)
-        tvTrack = findViewById(R.id.tvTrack)
-        btnPlay = findViewById(R.id.btnPlay)
         tvBattery = findViewById(R.id.tvBattery)
 
+        registerScreenReceiver()
         setupHeaderEscape()
         setupMenuGrid()
-        setupNowPlayingBar()
         applyHomeWallpaper()
     }
 
@@ -105,13 +100,31 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         hideSystemBars()
         applyHomeWallpaper()
-        refreshNowPlayingStatus()
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
     }
 
     override fun onPause() {
         super.onPause()
         runCatching { unregisterReceiver(batteryReceiver) }
+    }
+
+    override fun onDestroy() {
+        unregisterScreenReceiver()
+        super.onDestroy()
+    }
+
+    private fun registerScreenReceiver() {
+        if (isScreenReceiverRegistered) return
+        runCatching {
+            registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+            isScreenReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterScreenReceiver() {
+        if (!isScreenReceiverRegistered) return
+        runCatching { unregisterReceiver(screenReceiver) }
+        isScreenReceiverRegistered = false
     }
 
     private fun hideSystemBars() {
@@ -139,8 +152,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showLauncherOptionsDialog() {
+        val autoLockEnabled = WallpaperPrefs.isLockScreenEnabled(this)
+        val autoLockLabel = if (autoLockEnabled) {
+            "Auto Lock Layar Mati: ON (Matikan)"
+        } else {
+            "Auto Lock Layar Mati: OFF (Aktifkan)"
+        }
+
         val options = arrayOf(
             "Kunci Layar Sekarang",
+            autoLockLabel,
+            "Pilih Pemutar Musik",
             "Ganti Wallpaper Beranda",
             "Ganti Wallpaper Layar Kunci",
             "Reset Wallpaper Beranda",
@@ -153,23 +175,33 @@ class MainActivity : AppCompatActivity() {
                 when (which) {
                     0 -> startActivity(Intent(this, LockScreenActivity::class.java))
                     1 -> {
+                        val nextState = !autoLockEnabled
+                        WallpaperPrefs.setLockScreenEnabled(this, nextState)
+                        Toast.makeText(
+                            this,
+                            if (nextState) "Auto lock layar mati diaktifkan" else "Auto lock layar mati dimatikan",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    2 -> showMusicPickerDialog()
+                    3 -> {
                         pendingWallpaperIsLockScreen = false
                         pickWallpaperLauncher.launch(arrayOf("image/*"))
                     }
-                    2 -> {
+                    4 -> {
                         pendingWallpaperIsLockScreen = true
                         pickWallpaperLauncher.launch(arrayOf("image/*"))
                     }
-                    3 -> {
+                    5 -> {
                         WallpaperPrefs.clearWallpaper(this, isLockScreen = false)
                         applyHomeWallpaper()
                         Toast.makeText(this, "Wallpaper beranda direset", Toast.LENGTH_SHORT).show()
                     }
-                    4 -> {
+                    6 -> {
                         WallpaperPrefs.clearWallpaper(this, isLockScreen = true)
                         Toast.makeText(this, "Wallpaper layar kunci direset", Toast.LENGTH_SHORT).show()
                     }
-                    5 -> startActivity(Intent(Settings.ACTION_SETTINGS))
+                    7 -> startActivity(Intent(Settings.ACTION_SETTINGS))
                 }
             }
             .show()
@@ -188,54 +220,6 @@ class MainActivity : AppCompatActivity() {
         )
         rvMenu.layoutManager = GridLayoutManager(this, 3)
         rvMenu.adapter = MenuAdapter(menus)
-    }
-
-    private fun setupNowPlayingBar() {
-        val openPlayerListener = View.OnClickListener { openMusicPlayerOrPicker() }
-        ivMusicApp.setOnClickListener(openPlayerListener)
-        tvTrack.setOnClickListener(openPlayerListener)
-
-        ivMusicApp.setOnLongClickListener {
-            showMusicPickerDialog()
-            true
-        }
-
-        tvTrack.setOnLongClickListener {
-            sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
-            btnPlay.postDelayed({ refreshNowPlayingStatus() }, 250)
-            true
-        }
-
-        btnPlay.setOnClickListener {
-            sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
-            btnPlay.postDelayed({ refreshNowPlayingStatus() }, 250)
-        }
-
-        refreshNowPlayingStatus()
-    }
-
-    private fun refreshNowPlayingStatus() {
-        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val playing = audioManager.isMusicActive
-        val playerLabel = MusicPrefs.getMusicLabel(this)
-        val stateText = if (playing) "Playing" else "Ready"
-
-        tvTrack.text = "$stateText • $playerLabel"
-        tvTrack.isSelected = true
-
-        val savedPkg = MusicPrefs.getMusicPackage(this)
-        if (savedPkg != null) {
-            ivMusicApp.clearColorFilter()
-            ivMusicApp.setImageDrawable(MusicPrefs.getMusicIcon(this))
-        } else {
-            ivMusicApp.clearColorFilter()
-            ivMusicApp.setImageResource(R.drawable.ic_launcher_music)
-        }
-
-        btnPlay.setImageResource(
-            if (playing) android.R.drawable.ic_media_pause
-            else android.R.drawable.ic_media_play
-        )
     }
 
     private fun openMusicPlayerOrPicker() {
@@ -270,7 +254,6 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Pilih Pemutar Musik")
             .setItems(labels.toTypedArray()) { _, which ->
                 MusicPrefs.setMusicPackage(this, packages[which])
-                refreshNowPlayingStatus()
                 Toast.makeText(this, "Tersimpan: ${labels[which]}", Toast.LENGTH_SHORT).show()
             }
             .show()
