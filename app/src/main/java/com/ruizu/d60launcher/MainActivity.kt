@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
 import android.media.AudioManager
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Bundle
 import android.provider.Settings
@@ -15,6 +16,7 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.GridLayoutManager
@@ -22,11 +24,35 @@ import androidx.recyclerview.widget.RecyclerView
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var ivHomeWallpaper: ImageView
     private lateinit var rvMenu: RecyclerView
     private lateinit var ivMusicApp: ImageView
     private lateinit var tvTrack: TextView
     private lateinit var btnPlay: ImageButton
     private lateinit var tvBattery: TextView
+
+    private var pendingWallpaperIsLockScreen = false
+
+    private val pickWallpaperLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            if (uri == null) return@registerForActivityResult
+            runCatching {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val ok = WallpaperPrefs.saveWallpaper(this, uri, pendingWallpaperIsLockScreen)
+            if (ok) {
+                if (!pendingWallpaperIsLockScreen) {
+                    applyHomeWallpaper()
+                }
+                val targetName = if (pendingWallpaperIsLockScreen) "Layar Kunci" else "Beranda"
+                Toast.makeText(this, "Wallpaper $targetName diperbarui", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "Gagal memuat gambar wallpaper", Toast.LENGTH_SHORT).show()
+            }
+        }
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -62,6 +88,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        ivHomeWallpaper = findViewById(R.id.ivHomeWallpaper)
         rvMenu = findViewById(R.id.rvMenu)
         ivMusicApp = findViewById(R.id.ivMusicApp)
         tvTrack = findViewById(R.id.tvTrack)
@@ -71,21 +98,20 @@ class MainActivity : AppCompatActivity() {
         setupHeaderEscape()
         setupMenuGrid()
         setupNowPlayingBar()
+        applyHomeWallpaper()
     }
 
     override fun onResume() {
         super.onResume()
         hideSystemBars()
+        applyHomeWallpaper()
         refreshNowPlayingStatus()
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
     }
 
     override fun onPause() {
         super.onPause()
-        try {
-            unregisterReceiver(batteryReceiver)
-        } catch (_: IllegalArgumentException) {
-        }
+        runCatching { unregisterReceiver(batteryReceiver) }
     }
 
     private fun hideSystemBars() {
@@ -95,22 +121,70 @@ class MainActivity : AppCompatActivity() {
                 View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
     }
 
+    private fun applyHomeWallpaper() {
+        val bmp = WallpaperPrefs.loadWallpaperBitmap(this, isLockScreen = false)
+        if (bmp != null) {
+            ivHomeWallpaper.setImageBitmap(bmp)
+        } else {
+            ivHomeWallpaper.setImageDrawable(null)
+        }
+    }
+
     private fun setupHeaderEscape() {
         val headerView = findViewById<View>(R.id.headerContainer)
         headerView.setOnLongClickListener {
-            startActivity(Intent(Settings.ACTION_SETTINGS))
+            showLauncherOptionsDialog()
             true
         }
     }
 
+    private fun showLauncherOptionsDialog() {
+        val options = arrayOf(
+            "Kunci Layar Sekarang",
+            "Ganti Wallpaper Beranda",
+            "Ganti Wallpaper Layar Kunci",
+            "Reset Wallpaper Beranda",
+            "Reset Wallpaper Layar Kunci",
+            "Buka Settings Android"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Opsi Launcher")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> startActivity(Intent(this, LockScreenActivity::class.java))
+                    1 -> {
+                        pendingWallpaperIsLockScreen = false
+                        pickWallpaperLauncher.launch(arrayOf("image/*"))
+                    }
+                    2 -> {
+                        pendingWallpaperIsLockScreen = true
+                        pickWallpaperLauncher.launch(arrayOf("image/*"))
+                    }
+                    3 -> {
+                        WallpaperPrefs.clearWallpaper(this, isLockScreen = false)
+                        applyHomeWallpaper()
+                        Toast.makeText(this, "Wallpaper beranda direset", Toast.LENGTH_SHORT).show()
+                    }
+                    4 -> {
+                        WallpaperPrefs.clearWallpaper(this, isLockScreen = true)
+                        Toast.makeText(this, "Wallpaper layar kunci direset", Toast.LENGTH_SHORT).show()
+                    }
+                    5 -> startActivity(Intent(Settings.ACTION_SETTINGS))
+                }
+            }
+            .show()
+    }
+
     private fun setupMenuGrid() {
         val menus = listOf(
-            LauncherMenuItem("Music", "♪") { openMusicPlayerOrPicker() },
-            LauncherMenuItem("Folder", "📁") { openFileManager() },
-            LauncherMenuItem("Record", "🎙") { openSoundRecorder() },
-            LauncherMenuItem("Radio/BT", "📶") { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) },
-            LauncherMenuItem("Apps", "⊞") { showMusicPickerDialog() },
-            LauncherMenuItem("Settings", "⚙") { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+            LauncherMenuItem("Music", R.drawable.ic_launcher_music) { openMusicPlayerOrPicker() },
+            LauncherMenuItem("Folder", R.drawable.ic_launcher_folder) { openFileManager() },
+            LauncherMenuItem("Clock", R.drawable.ic_launcher_clock) {
+                startActivity(Intent(this, LockScreenActivity::class.java))
+            },
+            LauncherMenuItem("Pictures", R.drawable.ic_launcher_gallery) { openGallery() },
+            LauncherMenuItem("Calc", R.drawable.ic_launcher_calculator) { openCalculator() },
+            LauncherMenuItem("Settings", R.drawable.ic_launcher_settings) { showLauncherOptionsDialog() }
         )
         rvMenu.layoutManager = GridLayoutManager(this, 3)
         rvMenu.adapter = MenuAdapter(menus)
@@ -149,12 +223,13 @@ class MainActivity : AppCompatActivity() {
         tvTrack.text = "$stateText • $playerLabel"
         tvTrack.isSelected = true
 
-        val appIcon = MusicPrefs.getMusicIcon(this)
-        ivMusicApp.setImageDrawable(appIcon)
-        if (MusicPrefs.getMusicPackage(this) != null) {
+        val savedPkg = MusicPrefs.getMusicPackage(this)
+        if (savedPkg != null) {
             ivMusicApp.clearColorFilter()
+            ivMusicApp.setImageDrawable(MusicPrefs.getMusicIcon(this))
         } else {
-            ivMusicApp.setColorFilter(Color.parseColor("#7CE38B"))
+            ivMusicApp.clearColorFilter()
+            ivMusicApp.setImageResource(R.drawable.ic_launcher_music)
         }
 
         btnPlay.setImageResource(
@@ -207,10 +282,18 @@ class MainActivity : AppCompatActivity() {
             .onFailure { Toast.makeText(this, "File manager tidak tersedia", Toast.LENGTH_SHORT).show() }
     }
 
-    private fun openSoundRecorder() {
-        val intent = Intent("android.provider.MediaStore.RECORD_SOUND")
+    private fun openGallery() {
+        val intent = Intent(Intent.ACTION_VIEW).apply { type = "image/*" }
+        runCatching { startActivity(Intent.createChooser(intent, "Pictures")) }
+            .onFailure { Toast.makeText(this, "Galeri tidak tersedia", Toast.LENGTH_SHORT).show() }
+    }
+
+    private fun openCalculator() {
+        val intent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_APP_CALCULATOR)
+        }
         runCatching { startActivity(intent) }
-            .onFailure { Toast.makeText(this, "Perekam suara tidak tersedia", Toast.LENGTH_SHORT).show() }
+            .onFailure { Toast.makeText(this, "Kalkulator tidak tersedia", Toast.LENGTH_SHORT).show() }
     }
 
     private fun sendMediaKey(keyCode: Int) {
